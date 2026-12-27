@@ -23,7 +23,12 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -127,10 +132,27 @@ public class MainActivity extends Activity {
         conn.addView(connect);
         root.addView(conn);
 
+        // --- discovery row: auto-find the PC on the LAN (no IP needed) ---
+        LinearLayout discRow = new LinearLayout(this);
+        discRow.setOrientation(LinearLayout.HORIZONTAL);
+        discRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button find = new Button(this);
+        find.setText("Найти ПК в сети");
+        find.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { discoverAndConnect(); }
+        });
+        discRow.addView(find);
+        root.addView(discRow);
+
         statusView = new TextView(this);
         statusView.setText("Не подключено");
         statusView.setPadding(0, dp(6), 0, dp(6));
         root.addView(statusView);
+
+        // When no IP is saved yet, try automatic discovery on launch.
+        if (prefs.getString("host", "").trim().isEmpty()) {
+            discoverAndConnect();
+        }
 
         // --- sliders ---
         ScrollView scroll = new ScrollView(this);
@@ -261,6 +283,78 @@ public class MainActivity extends Activity {
                 } catch (final Exception e) {
                     setStatus("Ошибка: " + e.getMessage());
                 }
+            }
+        }).start();
+    }
+
+    // ---- LAN auto-discovery (UDP broadcast, no IP needed) ----
+
+    static final int DISCOVERY_PORT = 8767;
+
+    /**
+     * Broadcasts NANOQ_DISCOVER on the local network and waits for a reply
+     * "NANOQ_HERE <port>". Returns the PC's IP address, or null on timeout.
+     */
+    String discoverPc(int timeoutMs) {
+        DatagramSocket sock = null;
+        try {
+            sock = new DatagramSocket();
+            sock.setBroadcast(true);
+            sock.setSoTimeout(300);
+
+            byte[] probe = "NANOQ_DISCOVER".getBytes("US-ASCII");
+            // Global broadcast + common directed broadcasts.
+            String[] targets = new String[] { "255.255.255.255" };
+            List<InetAddress> addrs = new ArrayList<>();
+            for (String t : targets) addrs.add(InetAddress.getByName(t));
+
+            // Send the probe repeatedly until a reply arrives or timeout.
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (System.currentTimeMillis() < deadline) {
+                for (InetAddress a : addrs) {
+                    try {
+                        DatagramPacket p = new DatagramPacket(probe, probe.length, a, DISCOVERY_PORT);
+                        sock.send(p);
+                    } catch (Exception ignore) {}
+                }
+                // Drain replies until timeout.
+                byte[] buf = new byte[256];
+                DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                try {
+                    sock.receive(resp);
+                    String text = new String(resp.getData(), 0, resp.getLength(), "US-ASCII").trim();
+                    if (text.startsWith("NANOQ_HERE")) {
+                        return resp.getAddress().getHostAddress();
+                    }
+                } catch (SocketTimeoutException timeout) {
+                    // retry until deadline
+                }
+            }
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (sock != null) try { sock.close(); } catch (Exception ignore) {}
+        }
+        return null;
+    }
+
+    void discoverAndConnect() {
+        setStatus("Поиск ПК в сети…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String ip = discoverPc(3000);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (ip != null) {
+                            ipField.setText(ip);
+                            saveHost();
+                            statusView.setText("Найден ПК: " + ip + " — подключаюсь…");
+                            refreshState();
+                        } else {
+                            statusView.setText("ПК не найден в сети. Введите IP вручную.");
+                        }
+                    }
+                });
             }
         }).start();
     }

@@ -44,12 +44,18 @@ The JSON keys match the INI names (`levelPct`, `contrast`, `gamma`, `sharpenAmou
 `shadowLift`, `midGain`, `highlightCut`, `vignette`, `ca`, `keystoneX`, `keystoneY`,
 `denoise`, `colorTemp`, `saturation`, `sharpBoost`, `zoom`, `pinWindows`, …).
 
-The phone and PC must be on the same Wi-Fi/LAN. If Windows Firewall blocks port 8766,
-allow it once (or add an inbound TCP rule for 8766).
+The phone and PC must be on the same Wi-Fi/LAN. If Windows Firewall blocks port 8766
+(or UDP 8767), allow it once (or add inbound rules).
+
+**Auto-discovery (no IP needed):** the PC answers UDP broadcasts on **port 8767**
+(`NANOQ_DISCOVER` → `NANOQ_HERE 8766`). On launch — and whenever you tap
+**Найти ПК в сети** — the Android app broadcasts that probe and connects to the
+replying PC automatically. The IP field remains for manual entry.
 
 **Install the APK** (`android/NanoQControl.apk`): copy it to the phone and open it
-(enable "install unknown apps" for the file manager/browser if prompted). In the app,
-type the PC's IP (e.g. `192.168.1.66`) and tap **Подключить**. The IP is remembered.
+(enable "install unknown apps" for the file manager/browser if prompted). On the first
+launch the app auto-discovers the PC; you can also type its IP (e.g. `192.168.1.66`)
+and tap **Подключить**. The IP is remembered.
 
 **Rebuild the APK** (needs Android SDK build-tools + JDK):
 

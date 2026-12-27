@@ -891,9 +891,12 @@ sealed class SettingsForm : Form
 sealed class ControlServer
 {
     public const int Port = 8766;
+    public const int DiscoveryPort = 8767;
     static readonly object Gate = new object();
     System.Net.Sockets.TcpListener tcp;
+    System.Net.Sockets.UdpClient udp;
     System.Threading.Thread thread;
+    System.Threading.Thread udpThread;
     volatile bool running;
     public static string LastError;
 
@@ -908,12 +911,42 @@ sealed class ControlServer
             thread.Start();
         }
         catch (Exception ex) { LastError = ex.Message; }
+        try
+        {
+            // UDP auto-discovery responder: the Android app broadcasts NANOQ_DISCOVER
+            // to 255.255.255.255:8767; we answer with NANOQ_HERE <port>.
+            udp = new System.Net.Sockets.UdpClient(DiscoveryPort);
+            udp.EnableBroadcast = true;
+            udpThread = new System.Threading.Thread(UdpLoop) { IsBackground = true, Name = "NanoQDiscover" };
+            udpThread.Start();
+        }
+        catch (Exception ex) { if (LastError == null) LastError = ex.Message; }
     }
 
     public void Stop()
     {
         running = false;
         try { if (tcp != null) tcp.Stop(); } catch { }
+        try { if (udp != null) udp.Close(); } catch { }
+    }
+
+    void UdpLoop()
+    {
+        while (running)
+        {
+            try
+            {
+                System.Net.IPEndPoint remote = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                byte[] data = udp.Receive(ref remote);
+                string text = System.Text.Encoding.ASCII.GetString(data).Trim();
+                if (text == "NANOQ_DISCOVER")
+                {
+                    byte[] reply = System.Text.Encoding.ASCII.GetBytes("NANOQ_HERE " + Port);
+                    udp.Send(reply, reply.Length, remote);
+                }
+            }
+            catch { if (!running) break; }
+        }
     }
 
     void Loop()

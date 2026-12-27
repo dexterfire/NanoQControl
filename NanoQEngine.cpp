@@ -746,7 +746,7 @@ static bool IsCovered(RECT bounds) {
 static void RenderOneFrame() {
     if (!g_dup || !g_sc || !g_rtv) return;
 
-    ControlState st;
+    ControlState st = {};
     bool haveCtrl = ReadControl(&st);
     if (!haveCtrl) {
         // No UI configured yet: do nothing until the control app publishes settings.
