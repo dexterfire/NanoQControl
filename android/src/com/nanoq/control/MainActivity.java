@@ -376,15 +376,26 @@ public class MainActivity extends Activity {
 
     // debounce sends while dragging
     Runnable pendingSend;
+    String pendingKey;
+    float pendingValue;
     void scheduleSend(final String key, final float v) {
         if (pendingSend != null) handler.removeCallbacks(pendingSend);
+        pendingKey = key;
+        pendingValue = v;
         pendingSend = new Runnable() {
-            @Override public void run() { sendField(key, v); }
+            @Override public void run() { pendingSend = null; sendField(key, v); }
         };
         handler.postDelayed(pendingSend, 120);
     }
     void sendNow() {
-        if (pendingSend != null) { handler.removeCallbacks(pendingSend); pendingSend = null; }
+        // Flush the last slider value immediately: a tap often produces a single
+        // onProgressChanged followed at once by onStopTrackingTouch, so simply
+        // cancelling the debounce would drop the value on the floor.
+        if (pendingSend != null) {
+            handler.removeCallbacks(pendingSend);
+            pendingSend = null;
+            sendField(pendingKey, pendingValue);
+        }
     }
 
     void sendField(final String key, final float v) {

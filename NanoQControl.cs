@@ -987,6 +987,7 @@ sealed class ControlServer
                 if (req.Length < 2) return;
                 string method = req[0].ToUpperInvariant();
                 string path = req[1].Split('?')[0].ToLowerInvariant();
+                Log.Info("HTTP {0} {1} from {2}", method, path, ((System.Net.IPEndPoint)client.Client.RemoteEndPoint).Address);
 
                 int contentLength = 0;
                 for (int i = 1; i < lines.Length; ++i)
