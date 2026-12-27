@@ -881,6 +881,275 @@ sealed class SettingsForm : Form
     }
 }
 
+// Embedded LAN HTTP control API so the Android companion app can change
+// settings and have them applied immediately.
+//   GET  /state          -> current settings as JSON
+//   POST /settings       -> JSON with one or more fields (partial update)
+//   POST /reset          -> restore defaults
+// Uses a raw TcpListener (not HttpListener) so it binds 0.0.0.0:8766 without
+// needing an elevated URL-ACL reservation. Plain HTTP, no auth - LAN only.
+sealed class ControlServer
+{
+    public const int Port = 8766;
+    static readonly object Gate = new object();
+    System.Net.Sockets.TcpListener tcp;
+    System.Threading.Thread thread;
+    volatile bool running;
+    public static string LastError;
+
+    public void Start()
+    {
+        try
+        {
+            tcp = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, Port);
+            tcp.Start();
+            running = true;
+            thread = new System.Threading.Thread(Loop) { IsBackground = true, Name = "NanoQHttp" };
+            thread.Start();
+        }
+        catch (Exception ex) { LastError = ex.Message; }
+    }
+
+    public void Stop()
+    {
+        running = false;
+        try { if (tcp != null) tcp.Stop(); } catch { }
+    }
+
+    void Loop()
+    {
+        while (running)
+        {
+            System.Net.Sockets.TcpClient client;
+            try { client = tcp.AcceptTcpClient(); }
+            catch { if (!running) break; continue; }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { HandleClient(client); });
+        }
+    }
+
+    static void HandleClient(System.Net.Sockets.TcpClient client)
+    {
+        try
+        {
+            client.ReceiveTimeout = 5000;
+            client.SendTimeout = 5000;
+            using (client)
+            using (var ns = client.GetStream())
+            {
+                var buf = new byte[8192];
+                var sb = new StringBuilder();
+                int headerEnd = -1;
+                while (headerEnd < 0)
+                {
+                    int n = ns.Read(buf, 0, buf.Length);
+                    if (n <= 0) return;
+                    sb.Append(System.Text.Encoding.ASCII.GetString(buf, 0, n));
+                    headerEnd = sb.ToString().IndexOf("\r\n\r\n");
+                    if (sb.Length > 65536) return;
+                }
+                string head = sb.ToString();
+                int sep = head.IndexOf("\r\n\r\n");
+                string[] lines = head.Substring(0, sep).Split(new[] { "\r\n" }, StringSplitOptions.None);
+                string[] req = lines[0].Split(' ');
+                if (req.Length < 2) return;
+                string method = req[0].ToUpperInvariant();
+                string path = req[1].Split('?')[0].ToLowerInvariant();
+
+                int contentLength = 0;
+                for (int i = 1; i < lines.Length; ++i)
+                {
+                    if (lines[i].StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                        int.TryParse(lines[i].Substring(15).Trim(), out contentLength);
+                }
+                string body = head.Substring(sep + 4);
+                var bodyBytes = new System.Collections.Generic.List<byte>(System.Text.Encoding.UTF8.GetBytes(body));
+                while (bodyBytes.Count < contentLength)
+                {
+                    int n = ns.Read(buf, 0, buf.Length);
+                    if (n <= 0) break;
+                    for (int k = 0; k < n; ++k) bodyBytes.Add(buf[k]);
+                }
+                if (bodyBytes.Count > contentLength && contentLength > 0)
+                    bodyBytes.RemoveRange(contentLength, bodyBytes.Count - contentLength);
+                string bodyStr = System.Text.Encoding.UTF8.GetString(bodyBytes.ToArray());
+
+                int code; string resp;
+                if (method == "OPTIONS") { code = 204; resp = ""; }
+                else if (method == "GET" && path == "/state") { code = 200; resp = Json.State(Program.Settings); }
+                else if (method == "POST" && path == "/settings")
+                {
+                    string err = Json.Apply(Program.Settings, bodyStr);
+                    if (err != null) { code = 400; resp = "{\"error\":\"" + Json.Escape(err) + "\"}"; }
+                    else
+                    {
+                        lock (Gate)
+                        {
+                            Program.Settings.Clamp();
+                            Program.Apply(Program.Settings);
+                        }
+                        Program.SyncFormFromSettings();
+                        code = 200; resp = Json.State(Program.Settings);
+                    }
+                }
+                else if (method == "POST" && path == "/reset")
+                {
+                    lock (Gate) Program.ApplyReset();
+                    code = 200; resp = Json.State(Program.Settings);
+                }
+                else { code = 404; resp = "{\"error\":\"not found\"}"; }
+
+                byte[] rb = System.Text.Encoding.UTF8.GetBytes(resp);
+                string status = code == 200 ? "200 OK" : code == 204 ? "204 No Content" : code == 400 ? "400 Bad Request" : "404 Not Found";
+                var hdr = new StringBuilder();
+                hdr.Append("HTTP/1.1 " + status + "\r\n");
+                hdr.Append("Content-Type: application/json; charset=utf-8\r\n");
+                hdr.Append("Content-Length: " + rb.Length + "\r\n");
+                hdr.Append("Access-Control-Allow-Origin: *\r\n");
+                hdr.Append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
+                hdr.Append("Access-Control-Allow-Headers: Content-Type\r\n");
+                hdr.Append("Connection: close\r\n\r\n");
+                byte[] hb = System.Text.Encoding.ASCII.GetBytes(hdr.ToString());
+                ns.Write(hb, 0, hb.Length);
+                if (rb.Length > 0) ns.Write(rb, 0, rb.Length);
+                ns.Flush();
+            }
+        }
+        catch { }
+    }
+}
+
+// Tiny hand-written JSON (no external dependency in a single-file build).
+static class Json
+{
+    public static string F(float v)
+    {
+        return v.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture);
+    }
+    public static string Escape(string s)
+    {
+        if (s == null) return "";
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "");
+    }
+
+    public static string State(Settings s)
+    {
+        var b = new StringBuilder();
+        b.Append("{\"ok\":true,");
+        b.Append("\"levelPct\":" + s.levelPct + ",");
+        b.Append("\"contrast\":" + F((float)s.contrast) + ",");
+        b.Append("\"gamma\":" + F((float)s.gamma) + ",");
+        b.Append("\"sharpenMode\":" + s.sharpenMode + ",");
+        b.Append("\"sharpenAmount\":" + F((float)s.sharpenAmount) + ",");
+        b.Append("\"sharpenRadius\":" + F((float)s.sharpenRadius) + ",");
+        b.Append("\"sharpenThreshold\":" + F((float)s.sharpenThreshold) + ",");
+        b.Append("\"shadowLift\":" + F((float)s.shadowLift) + ",");
+        b.Append("\"midGain\":" + F((float)s.midGain) + ",");
+        b.Append("\"highlightCut\":" + F((float)s.highlightCut) + ",");
+        b.Append("\"shadowPivot\":" + F((float)s.shadowPivot) + ",");
+        b.Append("\"highlightPivot\":" + F((float)s.highlightPivot) + ",");
+        b.Append("\"vignette\":" + F((float)s.vignette) + ",");
+        b.Append("\"ca\":" + F((float)s.ca) + ",");
+        b.Append("\"keystoneX\":" + F((float)s.keystoneX) + ",");
+        b.Append("\"keystoneY\":" + F((float)s.keystoneY) + ",");
+        b.Append("\"denoise\":" + F((float)s.denoise) + ",");
+        b.Append("\"colorTemp\":" + F((float)s.colorTemp) + ",");
+        b.Append("\"saturation\":" + F((float)s.saturation) + ",");
+        b.Append("\"sharpBoost\":" + F((float)s.sharpBoost) + ",");
+        b.Append("\"zoom\":" + F((float)s.zoom) + ",");
+        b.Append("\"pinWindows\":" + (s.pinWindows ? "true" : "false") + ",");
+        b.Append("\"startWithWindows\":" + (s.startWithWindows ? "true" : "false") + "");
+        b.Append("}");
+        return b.ToString();
+    }
+
+    public static string Apply(Settings s, string json)
+    {
+        if (string.IsNullOrEmpty(json)) return "empty body";
+        int i = 0;
+        json = json.Trim();
+        if (json.Length < 2 || json[0] != '{' || json[json.Length - 1] != '}') return "expected object";
+        i = 1;
+        int end = json.Length - 1;
+        while (i < end)
+        {
+            while (i < end && (json[i] == ' ' || json[i] == ',' || json[i] == '\n' || json[i] == '\r' || json[i] == '\t')) i++;
+            if (i >= end) break;
+            if (json[i] != '"') return "expected key quote";
+            i++;
+            var key = new StringBuilder();
+            while (i < end && json[i] != '"') { if (json[i] == '\\' && i + 1 < end) { i++; key.Append(json[i]); } else key.Append(json[i]); i++; }
+            i++;
+            while (i < end && (json[i] == ' ' || json[i] == ':')) i++;
+            int vstart = i;
+            if (i < end && (json[i] == '"'))
+            {
+                i++;
+                var val = new StringBuilder();
+                while (i < end && json[i] != '"') { if (json[i] == '\\' && i + 1 < end) { i++; val.Append(json[i]); } else val.Append(json[i]); i++; }
+                i++;
+                if (!SetString(s, key.ToString(), val.ToString())) return "unknown key: " + key;
+            }
+            else
+            {
+                while (i < end && json[i] != ',' && json[i] != '}') i++;
+                string raw = json.Substring(vstart, i - vstart).Trim().TrimEnd(',');
+                if (raw == "true" || raw == "false")
+                {
+                    if (!SetBool(s, key.ToString(), raw == "true")) return "unknown key: " + key;
+                }
+                else
+                {
+                    decimal d;
+                    if (!decimal.TryParse(raw, System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out d))
+                        return "bad number for " + key;
+                    if (!SetNumber(s, key.ToString(), d)) return "unknown key: " + key;
+                }
+            }
+        }
+        return null;
+    }
+
+    static bool SetNumber(Settings s, string k, decimal d)
+    {
+        switch (k)
+        {
+            case "levelPct": s.levelPct = (int)Math.Round(d); return true;
+            case "contrast": s.contrast = d; return true;
+            case "gamma": s.gamma = d; return true;
+            case "sharpenMode": s.sharpenMode = (int)Math.Round(d); return true;
+            case "sharpenAmount": s.sharpenAmount = d; return true;
+            case "sharpenRadius": s.sharpenRadius = d; return true;
+            case "sharpenThreshold": s.sharpenThreshold = d; return true;
+            case "shadowLift": s.shadowLift = d; return true;
+            case "midGain": s.midGain = d; return true;
+            case "highlightCut": s.highlightCut = d; return true;
+            case "shadowPivot": s.shadowPivot = d; return true;
+            case "highlightPivot": s.highlightPivot = d; return true;
+            case "vignette": s.vignette = d; return true;
+            case "ca": s.ca = d; return true;
+            case "keystoneX": s.keystoneX = d; return true;
+            case "keystoneY": s.keystoneY = d; return true;
+            case "denoise": s.denoise = d; return true;
+            case "colorTemp": s.colorTemp = d; return true;
+            case "saturation": s.saturation = d; return true;
+            case "sharpBoost": s.sharpBoost = d; return true;
+            case "zoom": s.zoom = d; return true;
+            default: return false;
+        }
+    }
+    static bool SetBool(Settings s, string k, bool v)
+    {
+        switch (k)
+        {
+            case "pinWindows": s.pinWindows = v; return true;
+            case "startWithWindows": s.startWithWindows = v; return true;
+            default: return false;
+        }
+    }
+    static bool SetString(Settings s, string k, string v) { return false; }
+}
+
 static class Program
 {
     public static ControlBlock Block;
@@ -889,6 +1158,7 @@ static class Program
     static Process engine;
     static NotifyIcon tray;
     static SettingsForm form;
+    static ControlServer server;
     static WindowGuard guard;
     static System.Windows.Forms.Timer tick;
     static bool exiting;
@@ -915,6 +1185,9 @@ static class Program
             EnsureEngine();
             Apply(Settings);
 
+            server = new ControlServer();
+            server.Start();
+
             tick = new System.Windows.Forms.Timer { Interval = 1500 };
             tick.Tick += delegate
             {
@@ -928,7 +1201,12 @@ static class Program
         }
     }
 
-    static void Apply(Settings s)
+    public static void SyncFormFromSettings()
+    {
+        try { if (form != null) form.Invoke(new Action(form.SyncFromSettings)); } catch { }
+    }
+
+    public static void Apply(Settings s)
     {
         Block.Write(s);
         s.Save();
@@ -984,7 +1262,7 @@ static class Program
         form.Activate();
     }
 
-    static void ApplyReset()
+    public static void ApplyReset()
     {
         Settings.levelPct = Settings.DefaultLevel;
         Settings.contrast = 1.00m;
@@ -1019,6 +1297,7 @@ static class Program
     static void Shutdown()
     {
         if (tick != null) tick.Dispose();
+        if (server != null) server.Stop();
         if (tray != null) { tray.Visible = false; tray.Dispose(); }
         try { Block.RequestShutdown(); } catch { }
         Thread.Sleep(120);

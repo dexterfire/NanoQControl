@@ -1,7 +1,7 @@
-*.obj
-*.exe
-*.pdb
-*.ilk
+# build artifacts
+android/build/
+android/debug.keystore
+*.idsig
 *.log
-*.ini
-legacy/
+*.obj
+*.pdb

@@ -685,6 +685,21 @@ static bool ReadControl(ControlState* out) {
         out->sharpThreshold = g_shared->sharpThreshold;
         out->sharpMode = g_shared->sharpMode;
         out->shutdown = g_shared->shutdown;
+        // v2: split-tone + projector-defect corrections
+        out->shadowLift = g_shared->shadowLift;
+        out->midGain = g_shared->midGain;
+        out->highlightCut = g_shared->highlightCut;
+        out->shadowPivot = g_shared->shadowPivot;
+        out->highlightPivot = g_shared->highlightPivot;
+        out->vignette = g_shared->vignette;
+        out->ca = g_shared->ca;
+        out->keystoneX = g_shared->keystoneX;
+        out->keystoneY = g_shared->keystoneY;
+        out->denoise = g_shared->denoise;
+        out->colorTemp = g_shared->colorTemp;
+        out->saturation = g_shared->saturation;
+        out->sharpBoost = g_shared->sharpBoost;
+        out->zoom = g_shared->zoom;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;

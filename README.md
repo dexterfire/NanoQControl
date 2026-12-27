@@ -21,10 +21,42 @@ Everything is applied **only to the projector monitor** (identified by its hardw
 
 | File | Role |
 |---|---|
-| `NanoQControl.exe` | Tray + settings window, INI, autostart, window pinning |
+| `NanoQControl.exe` | Tray + settings window, INI, autostart, window pinning, LAN HTTP API |
 | `NanoQEngine.exe` | Background D3D11 desktop-duplication overlay running the pixel shader on the projector |
 | `NanoQControl.cs` | UI source (.NET Framework 4 WinForms) |
 | `NanoQEngine.cpp` | Engine source (D3D11 + HLSL) |
+| `android/` | Android companion app (Java, no Gradle): sliders for every setting, applied live |
+
+## Android remote control (same LAN)
+
+`NanoQControl.exe` runs a small HTTP API on **port 8766** over the local network
+(raw `TcpListener`, no elevation or URL-ACL needed). The Android app connects to
+`http://<PC-ip>:8766` and moves the same sliders as the Windows UI — changes are
+sent immediately (debounced) and applied to the projector in real time.
+
+| Endpoint | Method | Body | Result |
+|---|---|---|---|
+| `/state` | GET | — | JSON snapshot of all settings |
+| `/settings` | POST | `{"vignette":0.5,"midGain":1.02}` (partial) | Applies & returns new state |
+| `/reset` | POST | `{}` | Restores defaults |
+
+The JSON keys match the INI names (`levelPct`, `contrast`, `gamma`, `sharpenAmount`,
+`shadowLift`, `midGain`, `highlightCut`, `vignette`, `ca`, `keystoneX`, `keystoneY`,
+`denoise`, `colorTemp`, `saturation`, `sharpBoost`, `zoom`, `pinWindows`, …).
+
+The phone and PC must be on the same Wi-Fi/LAN. If Windows Firewall blocks port 8766,
+allow it once (or add an inbound TCP rule for 8766).
+
+**Install the APK** (`android/NanoQControl.apk`): copy it to the phone and open it
+(enable "install unknown apps" for the file manager/browser if prompted). In the app,
+type the PC's IP (e.g. `192.168.1.66`) and tap **Подключить**. The IP is remembered.
+
+**Rebuild the APK** (needs Android SDK build-tools + JDK):
+
+```cmd
+cd android
+build_apk.bat
+```
 
 The UI shares settings with the engine through named shared memory
 `Local\NanoQControl_SharedV1` (a small POD struct). The engine reads it every frame
